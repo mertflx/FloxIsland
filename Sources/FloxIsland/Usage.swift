@@ -26,6 +26,18 @@ struct UsageWindow: Decodable, Sendable {
     }
 
     var fraction: Double { min(1, max(0, usedPercent / 100)) }
+
+    // Seconds until the limit fills at the average rate of this window, or nil when it lasts until the reset.
+    // Early in a window a short burst says little, so it waits for a tenth of the time and of the limit.
+    func fillsIn(at now: Date) -> TimeInterval? {
+        guard let resetsAt, let windowMinutes, windowMinutes > 0, usedPercent >= 10, usedPercent < 100 else { return nil }
+        let length = Double(windowMinutes) * 60
+        let left = resetsAt.timeIntervalSince(now)
+        let elapsed = length - left
+        guard left > 0, elapsed >= length / 10 else { return nil }
+        let seconds = (100 - usedPercent) / (usedPercent / elapsed)
+        return seconds < left ? seconds : nil
+    }
     var title: String {
         switch windowMinutes {
         case 300: "5 saat"
@@ -96,7 +108,7 @@ final class UsageMonitor: ObservableObject {
     @Published private(set) var pending: Set<UsageProvider> = []
     private var lastAttempt: [UsageProvider: Date] = [:]
 
-    var creditDetailRows: Int { values.values.compactMap { $0.resetCredits?.detailRowCount }.max() ?? 0 }
+    var creditDetailRows: Int { values.values.compactMap { $0.resetCredits?.detailRowCount }.reduce(0, +) }
 
     func refresh(force: Bool = false) async {
         await withTaskGroup(of: Void.self) { group in
@@ -132,7 +144,7 @@ struct UsageView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Text("Kullanım")
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: 20, weight: .bold))
                     .accessibilityAddTraits(.isHeader)
                 Text("Kullanılan limit")
                     .font(.system(size: 11, weight: .medium))
@@ -149,10 +161,11 @@ struct UsageView: View {
                 .disabled(!usage.pending.isEmpty)
             }
 
-            HStack(alignment: .top, spacing: 10) {
+            VStack(spacing: 8) {
                 ForEach(UsageProvider.allCases) { provider in
                     providerCard(provider)
                 }
+                if usage.creditDetailRows > 0 { creditsCard }
             }
         }
         .task {
@@ -164,141 +177,155 @@ struct UsageView: View {
         }
     }
 
+    private static func colors(_ provider: UsageProvider) -> [Color] {
+        provider == .codex ? [.cyan, .blue, .indigo] : [.orange, .yellow, .brown]
+    }
+
+    private func color(_ provider: UsageProvider, _ index: Int, _ window: UsageWindow) -> Color {
+        let colors = Self.colors(provider)
+        return window.fraction >= 0.9 ? .red : colors[index % colors.count]
+    }
+
     private func providerCard(_ provider: UsageProvider) -> some View {
         let snapshot = usage.values[provider]
         let error = usage.errors[provider]
         let pending = usage.pending.contains(provider)
-        let accent = provider == .codex
-            ? Color(red: 0.72, green: 0.76, blue: 1)
-            : Color(red: 1, green: 0.72, blue: 0.57)
+        let windows = Array((snapshot?.windows ?? []).enumerated())
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 7) {
+        return HStack(spacing: 16) {
+            ZStack {
+                if windows.isEmpty { Circle().stroke(.white.opacity(0.1), lineWidth: 8).padding(4) }
+                ForEach(windows, id: \.offset) { index, window in
+                    IslandRing(fraction: window.fraction, color: color(provider, index, window), width: 8)
+                        .padding(CGFloat(index) * 10)
+                }
                 Image(systemName: provider.icon)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .frame(width: 23, height: 23)
-                    .background(accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 6))
-                    .accessibilityHidden(true)
-                Text(provider.title)
-                    .font(.system(size: 14, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                if pending {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel("Yenileniyor")
-                } else if snapshot != nil, let error {
-                    Image(systemName: "exclamationmark.circle")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.yellow)
-                        .help("Son alınan veriler gösteriliyor. " + error)
-                        .accessibilityLabel("Son alınan veriler gösteriliyor. " + error)
-                }
+                    .font(.system(size: windows.count > 2 ? 9 : 14, weight: .bold))
+                    .foregroundStyle(Self.colors(provider)[0])
             }
+            .frame(width: 74, height: 74)
+            .accessibilityHidden(true)
 
-            if let snapshot {
-                ForEach(Array(snapshot.windows.enumerated()), id: \.offset) { _, window in
-                    windowRow(window, accent: accent)
-                }
-
-                if let credits = snapshot.resetCredits {
-                    VStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        renewalRow(credits)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(provider.title).font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    if !windows.isEmpty { pace(windows.map(\.element)) }
+                    if pending {
+                        ProgressView().controlSize(.mini).accessibilityLabel("Yenileniyor")
+                    } else if snapshot != nil, let error {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 12)).foregroundStyle(.yellow)
+                            .help("Son alınan veriler gösteriliyor. " + error)
+                            .accessibilityLabel("Son alınan veriler gösteriliyor. " + error)
                     }
                 }
-            } else {
-                Text((pending ? nil : error) ?? "Limitler yükleniyor…")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.65))
-                    .fixedSize(horizontal: false, vertical: true)
+                if windows.isEmpty {
+                    Text((pending ? nil : error) ?? "Limitler yükleniyor…")
+                        .font(.system(size: 12)).foregroundStyle(IslandStyle.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack(alignment: .top, spacing: 8) {
+                        ForEach(windows, id: \.offset) { index, window in
+                            windowColumn(window, color: color(provider, index, window), small: windows.count > 2)
+                        }
+                    }
+                }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 13))
-        .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.09)) }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, minHeight: 98, maxHeight: 98, alignment: .leading)
+        .background(IslandStyle.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 
-    private func windowRow(_ window: UsageWindow, accent: Color) -> some View {
+    private func pace(_ windows: [UsageWindow]) -> some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let soonest = windows.compactMap { window in
+                window.fillsIn(at: context.date).map { (window: window, seconds: $0) }
+            }.min { $0.seconds < $1.seconds }
+            if let soonest, let time = Self.timeLeft(until: context.date.addingTimeInterval(soonest.seconds), now: context.date) {
+                Label("\(soonest.window.title): \(time) sonra dolar", systemImage: "gauge.with.needle.fill")
+                    .foregroundStyle(.yellow)
+                    .help("Bu dönemin ortalama hızıyla limit, yenilenmeden önce dolar.")
+            }
+        }
+        .font(.system(size: 11, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+    }
+
+    private func windowColumn(_ window: UsageWindow, color: Color, small: Bool) -> some View {
         let title = [window.title, window.scope].compactMap { $0 }.joined(separator: " · ")
         let shortTitle = title.replacingOccurrences(of: " only", with: "", options: [.anchored, .backwards])
         let percent = window.fraction.formatted(.percent.precision(.fractionLength(0)))
         let reset = window.resetsAt?.formatted(.dateTime.day().month(.abbreviated).hour().minute())
             ?? window.resetDescription
 
-        return VStack(spacing: 3) {
-            HStack(spacing: 6) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(shortTitle)
-                        .font(.system(size: 11, weight: .semibold))
-                        .lineLimit(1)
-                        .help(title)
-                    if let reset {
-                        Label(reset, systemImage: "clock")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.white.opacity(0.61))
-                            .lineLimit(1)
-                            .help("Sıfırlanma: " + reset)
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(shortTitle).font(.system(size: 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
+            Text(percent)
+                .font(.system(size: small ? 19 : 24, weight: .semibold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(color)
+                .contentTransition(.numericText()).animation(.snappy, value: percent)
+            if let reset {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.clockwise").font(.system(size: 8, weight: .bold))
+                        Text(window.resetsAt.flatMap { Self.timeLeft(until: $0, now: context.date) } ?? reset)
+                            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
                     }
-                }
-                Spacer(minLength: 0)
-                Text(percent)
-                    .font(.system(size: 17, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .fixedSize()
-            }
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.11))
-                    Capsule().fill(accent).frame(width: geometry.size.width * window.fraction)
+                    .font(.system(size: 11)).foregroundStyle(IslandStyle.secondary)
                 }
             }
-            .frame(height: 4)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .help([title, reset.map { "Sıfırlanma: " + $0 }].compactMap { $0 }.joined(separator: "\n"))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(percent + " kullanıldı" + (reset.map { ", sıfırlanma: " + $0 } ?? ""))
     }
 
-    private func renewalRow(_ reset: UsageResetCredits) -> some View {
-        VStack(spacing: 4) {
-            Rectangle().fill(.white.opacity(0.11)).frame(height: 1)
-            HStack {
-                Label("Yenileme hakkı", systemImage: "arrow.counterclockwise")
-                    .foregroundStyle(.white.opacity(0.66))
-                Spacer(minLength: 4)
-                Text("\(reset.availableCount)")
-            }
-            .font(.system(size: 10, weight: .medium))
-            .accessibilityElement(children: .combine)
-
-            if usage.creditDetailRows > 0 {
-                TimelineView(.periodic(from: .now, by: 30)) { context in
-                    let rows = VStack(spacing: 0) {
-                        ForEach(reset.credits ?? []) { credit in
-                            creditRow(credit, now: context.date)
-                        }
-                        if reset.missingDetailCount > 0 {
-                            creditDetail("\(reset.missingDetailCount) hak", expiration: "Tarih paylaşılmadı")
-                        }
-                    }
-                    if reset.detailRowCount > IslandLayout.visibleUsageCreditRows {
-                        ScrollView { rows }
-                    } else {
-                        rows
-                    }
-                }
-                .frame(height: IslandLayout.usageCreditDetailHeight(rows: usage.creditDetailRows), alignment: .top)
-            }
-        }
-        .monospacedDigit()
+    static func timeLeft(until reset: Date, now: Date) -> String? {
+        let minutes = Int((reset.timeIntervalSince(now) / 60).rounded(.up))
+        guard minutes > 0 else { return nil }
+        if minutes < 60 { return "\(minutes) dk" }
+        if minutes < 1_440 { return "\(minutes / 60) sa \(minutes % 60) dk" }
+        return "\(minutes / 1_440) gün \(minutes % 1_440 / 60) sa"
     }
 
-    private func creditRow(_ credit: UsageResetCredits.Credit, now: Date) -> some View {
+    private var creditsCard: some View {
+        let providers = UsageProvider.allCases.compactMap { provider in
+            usage.values[provider]?.resetCredits.map { (provider: provider, credits: $0) }
+        }
+        return VStack(spacing: 4) {
+            HStack {
+                Text("Yenileme hakkı")
+                Spacer()
+                Text("\(providers.map(\.credits.availableCount).reduce(0, +))").foregroundStyle(IslandStyle.secondary)
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .accessibilityElement(children: .combine)
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(providers, id: \.provider) { provider, credits in
+                            ForEach(credits.credits ?? []) { credit in creditRow(credit, provider: provider, now: context.date) }
+                            if credits.missingDetailCount > 0 {
+                                creditDetail("\(provider.title) · \(credits.missingDetailCount) hak", expiration: "Tarih paylaşılmadı")
+                            }
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+            .frame(height: IslandLayout.usageCreditDetailHeight(rows: usage.creditDetailRows), alignment: .top)
+        }
+        .monospacedDigit()
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(IslandStyle.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func creditRow(_ credit: UsageResetCredits.Credit, provider: UsageProvider, now: Date) -> some View {
         let dateStyle = Date.FormatStyle(date: .numeric, time: .shortened, locale: Locale(identifier: "tr_TR"))
         let expiration = credit.expiresAt.map { Date(timeIntervalSince1970: $0) }
         let remaining: String
@@ -309,7 +336,7 @@ struct UsageView: View {
         } else {
             remaining = "1 hak"
         }
-        return creditDetail(remaining, expiration: expiration?.formatted(dateStyle) ?? "Tarih paylaşılmadı")
+        return creditDetail("\(provider.title) · \(remaining)", expiration: expiration?.formatted(dateStyle) ?? "Tarih paylaşılmadı")
     }
 
     private func creditDetail(_ remaining: String, expiration: String) -> some View {
@@ -319,10 +346,10 @@ struct UsageView: View {
                 .foregroundStyle(.white.opacity(0.9))
             Spacer(minLength: 0)
             Text(expiration)
-                .foregroundStyle(.white.opacity(0.64))
+                .foregroundStyle(IslandStyle.secondary)
                 .layoutPriority(1)
         }
-        .font(.system(size: 10))
+        .font(.system(size: 11))
         .lineLimit(1)
         .minimumScaleFactor(0.85)
         .frame(height: IslandLayout.usageCreditRowHeight)

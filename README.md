@@ -12,22 +12,24 @@
 
 </div>
 
-Fareyi çentiğe götür ya da <kbd>⌥</kbd><kbd>Space</kbd> tuşlarına bas, panel açılır. Kapalıyken yalnızca fiziksel çentik kadar yer kaplar ve menü çubuğu simgelerini örtmez. Sayaç, ses düzeyi ve bildirimler menü çubuğunun altında görünür.
+Fareyi çentiğe götür ya da <kbd>⌥</kbd><kbd>Space</kbd> tuşlarına bas, panel açılır. Müzik çalarken kapak çentiğin soluna, ses çubukları sağına yerleşir. Şarj, ses, kulaklık ve sayaç da aynı adada açılır. Gösterecek bir şey yokken ada yalnızca fiziksel çentik kadardır ve menü çubuğu simgelerini örtmez.
 
-<img src="docs/images/closed.png" alt="Kapalı çentikte zamanlayıcı, ses düzeyi ve kulaklık bildirimi">
+<img src="docs/images/closed.png" alt="Kapalı adada müzik, şarj, ses düzeyi ve kulaklık bildirimi">
 
 ## Özellikler
 
 | | |
 | --- | --- |
-| 🎵 **Müzik** | Spotify, Apple Music ve tarayıcıdaki parçayı gösterir ve yönetir. İstersen LRCLIB’den zamanlı şarkı sözü getirir. |
+| 🎵 **Müzik** | Spotify, Apple Music ve tarayıcıdaki parçayı gösterir ve yönetir. Yeni şarkıyı çentikte kısaca tanıtır. İstersen LRCLIB’den zamanlı şarkı sözü getirir. |
 | 📝 **Notlar** | Yazarken kaydeder. Eski notlar aranabilir, sabitlenebilir ve silinebilir. |
 | 📋 **Pano** | Son 100 metin ve 10 görseli saklar. Sabitlenen öğeler sınıra takılmaz. |
 | ⏱️ **Zamanlayıcı** | Geri sayım ve 25/5 Pomodoro. Kalan süre kapalı çentikte de görünür. |
-| 📥 **Raf** | Dosyaları çentiğe bırak, sonra başka yere sürükle veya AirDrop ile gönder. |
-| 🔔 **Bildirimler** | Şarj, düşük pil, Bluetooth kulaklık ve Claude/Codex limiti %80 uyarısı. |
+| 📥 **Raf** | Dosyaları çentiğe bırak, sonra başka yere sürükle veya AirDrop ile gönder. Görselleri küçült, JPEG veya PDF’e çevir, dosyaları sıkıştır. |
+| ⬇️ **İndirmeler** | İlerlemeyi İndirilenler klasörüne indiren ve macOS’e bildiren uygulamalardan (Safari, Chrome) okur, çentikte halka olarak gösterir. |
+| ✳️ **Claude Code** | İş bitince veya yanıtın gerekince haber verir. Ayarlar’dan açılır. |
+| 🔔 **Bildirimler** | Şarj, düşük pil, kulaklık bağlantısı ile sol, sağ ve kutu pili, Claude/Codex limit uyarısı ve kilit açılma animasyonu. |
 | 🔊 **Ses ve parlaklık** | Düzeyi çentikte gösterir. İstersen macOS göstergesinin yerini alır. |
-| 📊 **Sistem ve kullanım** | İşlemci, bellek, sıcaklık, pil ile Claude Code ve Codex limitleri. |
+| 📊 **Sistem ve kullanım** | İşlemci, bellek, sıcaklık, pil ile Claude Code ve Codex limitleri. Limit bu hızla yenilenmeden önce dolacaksa ne zaman dolacağını söyler. |
 | 🖥️ **Ekran** | Çözünürlük, parlaklık, renk profili, HDR ve harici monitörde DDC. |
 
 <img src="docs/images/notes-clipboard.png" alt="Notlar ve pano görünümleri">
@@ -56,6 +58,8 @@ Uygulama ad hoc imzalanır, Apple tarafından onaylanmış (notarized) değildir
 | <kbd>Esc</kbd> | Paneli kapatır |
 | <kbd>Space</kbd> | Pano görselinin üzerindeyken büyük önizleme açar |
 
+İki parmakla yana kaydırmak kapalı adada parçayı, açık panelde sekmeyi değiştirir.
+
 İlk ikisini **Ayarlar**’dan <kbd>⌃</kbd><kbd>⌥</kbd> ile değiştirebilir veya kapatabilirsin. Ayarlar’a menü çubuğundaki kapsül simgesinden ya da Notlar’daki dişliden ulaşılır.
 
 ## Gizlilik ve izinler
@@ -64,6 +68,8 @@ Uygulama ad hoc imzalanır, Apple tarafından onaylanmış (notarized) değildir
 - Raf yalnızca dosyanın yerini hatırlar. Raftan kaldırmak dosyayı silmez.
 - Şarkı sözü araması kapalı gelir. Açarsan parça adı, sanatçı, albüm ve süre [LRCLIB](https://lrclib.net)’e gönderilir.
 - Kullanım limitleri, bilgisayarındaki `claude` ve `codex` araçlarıyla okunur. Limit uyarısı açıkken bu araçlar 15 dakikada bir çalışır.
+- Claude Code bildirimi kapalı gelir. Açarsan `~/.claude/settings.json` dosyasına iki kanca eklenir ve dosyanın ilk hâli `settings.json.flox-backup` olarak saklanır. Kancalar yalnızca olay türünü ve klasör adını iletir. İstemlerin ve yanıtların iletilmez.
+- Raf işlemleri yeni dosyayı aslının yanına yazar, aslını değiştirmez.
 - **Erişilebilirlik** izni yalnızca macOS ses ve parlaklık göstergesinin yerini almak istersen gerekir. Uygulama yalnızca medya tuşlarını dinler, yazdıklarını okumaz.
 - **Ekran Kaydı** izni yalnızca ekran önizlemesi için gerekir.
 

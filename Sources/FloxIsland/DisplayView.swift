@@ -32,8 +32,8 @@ struct DisplayView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         if !display.modes.isEmpty {
-                            Text("Çözünürlük ve Hz").font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.57))
+                            Text("Çözünürlük ve Hz").font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(IslandStyle.secondary)
                             IslandMenu(icon: "aspectratio", title: display.modes.first(where: \.current)?.title ?? "Çözünürlük seç", wide: true) {
                                 ForEach(display.modes) { mode in
                                     Button { Task { await display.changeMode(mode) } } label: {
@@ -54,21 +54,21 @@ struct DisplayView: View {
                             .toggleStyle(IslandToggleStyle())
                         }
                         Button {
-                            withAnimation(.easeInOut(duration: 0.24)) { details.toggle() }
+                            withAnimation(IslandMotion.page) { details.toggle() }
                         } label: {
                             HStack {
                                 Text("Gelişmiş ekran ayarları")
                                 Spacer()
-                                Image(systemName: details ? "chevron.up" : "chevron.down")
+                                Image(systemName: "chevron.down").rotationEffect(.degrees(details ? 180 : 0))
                             }
                         }
                         .buttonStyle(IslandButtonStyle(active: details))
                         .accessibilityValue(details ? "Açık" : "Kapalı")
-                        if details { advanced.padding(.top, 5) }
+                        if details { advanced.padding(.top, 5).transition(.islandPage) }
                     }
                     .disabled(display.busy)
                 }
-                .scrollIndicators(.hidden)
+                .islandScroll()
             }
         }
         .confirmationDialog("HiDPI sanal ekran oluşturulsun mu?", isPresented: $showingVirtualScreen) {
@@ -184,26 +184,29 @@ private struct DisplaySlider: View {
     let commit: (Double) async -> Void
     @ViewState private var local: Double?
 
+    private var icon: String {
+        let name = level.label.lowercased(with: Locale(identifier: "tr"))
+        return name.contains("ses") ? "speaker.wave.2.fill" : name.contains("kontrast") ? "circle.lefthalf.filled" : "sun.max.fill"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(level.label)
+                Text(level.label).fontWeight(.semibold)
                 Spacer()
                 Text((local ?? level.value).formatted(.percent.precision(.fractionLength(0))))
-                    .monospacedDigit().foregroundStyle(.secondary)
+                    .monospacedDigit().foregroundStyle(IslandStyle.secondary)
             }
             .font(.system(size: 12))
-            Slider(value: Binding(get: { local ?? level.value }, set: { local = $0 }),
-                   in: level.range, onEditingChanged: { editing in
-                guard !editing, let value = local else { return }
-                // Hold the thumb in place until the display reports its new level.
+            IslandSlider(icon: icon, label: level.label, value: local ?? level.value, range: level.range,
+                         change: { local = $0 }) { value in
+                // Hold the fill in place until the display reports its new level.
+                local = value
                 Task {
                     await commit(value)
                     local = nil
                 }
-            })
-            .controlSize(.small)
-            .accessibilityLabel(level.label)
+            }
         }
         .onChange(of: level.value) { local = nil }
     }

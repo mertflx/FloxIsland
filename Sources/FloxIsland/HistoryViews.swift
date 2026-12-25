@@ -11,7 +11,8 @@ private struct RowActions: View {
         HStack(spacing: 2) {
             Button(action: togglePin) {
                 Image(systemName: pinned ? "pin.fill" : "pin").frame(width: 22, height: 26)
-                    .foregroundStyle(.white.opacity(pinned ? 0.95 : 0.4))
+                    .foregroundStyle(pinned ? Color.yellow : .white.opacity(0.4))
+                    .contentTransition(.symbolEffect(.replace))
                     .accessibilityLabel(pinned ? "Sabitlemeyi kaldır" : "Sabitle")
             }
             .help(pinned ? "Sabitlemeyi kaldır" : "Sabitle")
@@ -35,12 +36,13 @@ struct NotesView: View {
     @ViewState private var showHistory: Bool = false
     @ViewState private var query: String = ""
     @ViewState private var copyFeedback: String?
+    private static let copyFailure = "Not kopyalanamadı"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Button {
-                    showHistory.toggle()
+                    withAnimation(IslandMotion.page) { showHistory.toggle() }
                     copyFeedback = nil
                 } label: {
                     Label(showHistory ? "Nota dön" : "Geçmiş (\(history.notes.count))",
@@ -68,7 +70,7 @@ struct NotesView: View {
             .buttonStyle(IslandButtonStyle())
 
             if showHistory {
-                TextField("Notlarda ara", text: $query).textFieldStyle(.plain).modifier(IslandControlSurface())
+                IslandSearchField(prompt: "Notlarda ara", text: $query)
                 ScrollView {
                     let matches = history.notes.filter { query.isEmpty || $0.text.localizedCaseInsensitiveContains(query) }
                     let filtered = matches.filter { $0.pinned == true } + matches.filter { $0.pinned != true }
@@ -88,8 +90,8 @@ struct NotesView: View {
                                             .font(.caption).foregroundStyle(.secondary)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(9)
-                                    .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                                    .padding(11)
+                                    .background(IslandStyle.card, in: RoundedRectangle(cornerRadius: IslandStyle.cardRadius, style: .continuous))
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(IslandButtonStyle(bare: true))
@@ -120,11 +122,17 @@ struct NotesView: View {
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
-                .background(Color(white: 0.115), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .background(IslandStyle.card, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             }
             if let error = history.error { IslandMessage(text: error) }
-            if let copyFeedback { IslandMessage(text: copyFeedback) }
+        }
+        .animation(IslandMotion.page, value: history.notes.map(\.id))
+        .overlay(alignment: .bottom) {
+            ZStack {
+                if let copyFeedback { IslandToast(text: copyFeedback, success: copyFeedback != Self.copyFailure).padding(.bottom, 12) }
+            }
+            .animation(IslandMotion.activity, value: copyFeedback)
         }
         .task(id: copyFeedback) {
             guard copyFeedback != nil else { return }
@@ -135,7 +143,7 @@ struct NotesView: View {
 
     private func copyButton(_ note: Note) -> some View {
         Button {
-            copyFeedback = history.copyNote(note) ? "Not panoya kopyalandı." : "Not panoya kopyalanamadı."
+            copyFeedback = history.copyNote(note) ? "Kopyalandı" : Self.copyFailure
         } label: {
             Image(systemName: "doc.on.doc").accessibilityLabel("Notu kopyala")
         }
@@ -245,12 +253,16 @@ struct ClipboardView: View {
     @ViewState private var query: String = ""
     @ViewState private var showingClear: Bool = false
     @ViewState private var feedback: String?
+    private static let copyFailure = "Bu öğe panoya yazılamadı"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 7) {
-                modeButton("Metin", icon: "text.alignleft", kind: .text, isSelected: !album)
-                modeButton("Görsel", icon: "photo.on.rectangle", kind: .image, isSelected: album)
+                IslandSegment(options: [(false, "Metin \(count(.text))/100", "text.alignleft"),
+                                        (true, "Görsel \(count(.image))/10", "photo.on.rectangle")], selection: album) {
+                    album = $0
+                    feedback = nil
+                }
                 Spacer(minLength: 0)
                 IslandMenu(icon: "ellipsis", title: "Pano ayarları") {
                     Button(history.captureEnabled ? "Kaydı duraklat" : "Kaydı sürdür") {
@@ -261,8 +273,7 @@ struct ClipboardView: View {
                 }
             }
             if !album {
-                TextField("Kopyalanan metinlerde ara", text: $query)
-                    .textFieldStyle(.plain).modifier(IslandControlSurface())
+                IslandSearchField(prompt: "Kopyalanan metinlerde ara", text: $query)
             }
             if history.clipboardAccessDenied {
                 IslandMessage(text: "Pano erişimini Sistem Ayarları → Gizlilik ve Güvenlik → Pano bölümünde etkinleştirin.")
@@ -280,7 +291,7 @@ struct ClipboardView: View {
                 .background {
                     ClipboardPreviewRegion { previewTargets.viewport = $0 }
                 }
-                .scrollIndicators(.hidden)
+                .islandScroll()
                 .onChange(of: history.clipboard.first(where: { $0.kind == .image })?.date) {
                     if album { scroll.scrollTo("newest-images", anchor: .top) }
                 }
@@ -288,12 +299,8 @@ struct ClipboardView: View {
         }
         // Overlaid so the list does not shift under the pointer after a click.
         .overlay(alignment: .bottom) {
-            if let feedback {
-                Text(feedback).font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(Color(white: 0.2), in: Capsule())
-                    .allowsHitTesting(false)
-            }
+            ZStack { if let feedback { IslandToast(text: feedback, success: feedback != Self.copyFailure) } }
+                .animation(IslandMotion.activity, value: feedback)
         }
         .task(id: feedback) {
             guard feedback != nil else { return }
@@ -322,16 +329,21 @@ struct ClipboardView: View {
                         HStack(spacing: 12) {
                             Text((item.text ?? "").listPreview).lineLimit(2)
                             Spacer()
-                            Image(systemName: "doc.on.doc").foregroundStyle(.secondary)
+                            Image(systemName: "doc.on.doc").foregroundStyle(IslandStyle.secondary)
                         }
+                        .font(.system(size: 12, weight: .medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(11)
+                        .background(IslandStyle.card, in: RoundedRectangle(cornerRadius: IslandStyle.cardRadius, style: .continuous))
                     }
-                    .buttonStyle(IslandButtonStyle())
+                    .buttonStyle(IslandButtonStyle(bare: true))
                     .help("Panoya kopyala")
                     RowActions(pinned: item.pinned == true, togglePin: { history.togglePin(item) }, delete: { history.delete(item) })
                 }
+                .transition(.islandItem)
             }
         }
+        .animation(IslandMotion.page, value: items.map(\.id))
     }
 
     private var images: some View {
@@ -368,20 +380,12 @@ struct ClipboardView: View {
         }
     }
 
-    private func modeButton(_ title: String, icon: String, kind: ClipboardEntry.Kind, isSelected: Bool) -> some View {
-        let count = history.clipboard.filter { $0.kind == kind && $0.pinned != true }.count
-        return Button {
-            album = kind == .image
-            feedback = nil
-        } label: {
-            Label("\(title) \(count)/\(kind == .image ? 10 : 100)", systemImage: icon).lineLimit(1)
-        }
-        .buttonStyle(IslandButtonStyle(active: isSelected))
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    private func count(_ kind: ClipboardEntry.Kind) -> Int {
+        history.clipboard.filter { $0.kind == kind && $0.pinned != true }.count
     }
 
     private func copy(_ entry: ClipboardEntry) {
-        feedback = history.copy(entry) ? "Panoya kopyalandı." : "Bu öğe panoya yazılamadı."
+        feedback = history.copy(entry) ? "Kopyalandı" : Self.copyFailure
     }
 }
 
@@ -488,7 +492,7 @@ private struct ClipboardAlbumTile: View {
                     .allowsHitTesting(false)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: IslandStyle.cardRadius, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(IslandButtonStyle(bare: true))

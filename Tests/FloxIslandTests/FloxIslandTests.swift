@@ -407,9 +407,9 @@ struct IntegrationTests {
 struct NotchDesignTests {
     @Test func pointerActivatesOnlyWithinFourPointsOfNotchEdge() {
         let screen = CGRect(x: 700, y: -80, width: 1470, height: 956)
-        #expect(NotchPointer.isAtTop(CGPoint(x: 1435, y: 876), screen: screen, notchWidth: 179))
-        #expect(!NotchPointer.isAtTop(CGPoint(x: 1435, y: 864), screen: screen, notchWidth: 179))
-        #expect(!NotchPointer.isAtTop(CGPoint(x: 1600, y: 876), screen: screen, notchWidth: 179))
+        #expect(NotchPointer.isAtTop(CGPoint(x: 1435, y: 876), screen: screen, islandWidth: 179))
+        #expect(!NotchPointer.isAtTop(CGPoint(x: 1435, y: 864), screen: screen, islandWidth: 179))
+        #expect(!NotchPointer.isAtTop(CGPoint(x: 1600, y: 876), screen: screen, islandWidth: 179))
     }
 
     @Test func mediaUsesDynamicNotchExpansionMeasurements() {
@@ -418,22 +418,18 @@ struct NotchDesignTests {
         #expect(expanded == CGSize(width: 525, height: 211))
     }
 
-    @Test func closedIslandLeavesMenuBarIconsBesideTheNotchVisible() {
-        func size(wings: Bool, drop: CGSize = .zero) -> CGSize {
-            IslandLayout.compactSize(notchWidth: 179, baseHeight: 32, menuBarHeight: 33, mediaAvailable: true, wings: wings, drop: drop)
+    @Test func idleIslandFitsTheNotchAndGrowsEvenlyForLiveContent() {
+        func size(_ content: CompactContent) -> CGSize {
+            IslandLayout.compactSize(notchWidth: 179, baseHeight: 32, content: content)
         }
-        #expect(size(wings: false) == CGSize(width: 179, height: 32))
-        #expect(size(wings: true).width == 265)
-        let lyrics = IslandLayout.dropSize(notice: false, timer: true, lyrics: true)
-        let frame = CGRect(origin: .zero, size: size(wings: false, drop: lyrics))
-        #expect(frame.size == CGSize(width: 345, height: 106))
-        let shape = HangingNotchShape(neckWidth: 179, neckHeight: 33).path(in: frame)
-        #expect(shape.contains(CGPoint(x: frame.midX, y: 5)))
-        #expect(!shape.contains(CGPoint(x: frame.midX - 95, y: 20)))
-        #expect(!shape.contains(CGPoint(x: frame.midX + 95, y: 20)))
-        #expect(shape.contains(CGPoint(x: frame.midX + 120, y: 70)))
+        #expect(size(CompactContent()) == CGSize(width: 179, height: 32))
+        #expect(size(CompactContent(music: true)) == CGSize(width: 267, height: 32))
+        #expect(size(CompactContent(music: true, lyrics: true)) == CGSize(width: 345, height: 79))
+        let charging = Notice(kind: .battery, icon: "bolt.fill", title: "Şarj oluyor", detail: "%80", level: 0.8)
+        #expect(size(CompactContent(notice: charging, music: true, lyrics: true)).height == 32)
         let screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
-        #expect(!NotchPointer.isAtTop(CGPoint(x: 735 + 95, y: 955), screen: screen, notchWidth: 179))
+        #expect(!NotchPointer.isAtTop(CGPoint(x: 735 + 95, y: 955), screen: screen, islandWidth: 179))
+        #expect(NotchPointer.isAtTop(CGPoint(x: 735 + 95, y: 955), screen: screen, islandWidth: 267))
     }
 
     @Test func mediaMetadataUsesPlaybackTimestampAndTrueSource() throws {
@@ -515,7 +511,7 @@ struct LiveFeatureTests {
         #expect(watcher.update(battery: 60, pluggedIn: false) == nil)
         #expect(watcher.update(battery: 60, pluggedIn: true)?.title == "Şarj oluyor")
         #expect(watcher.update(battery: 61, pluggedIn: true) == nil)
-        #expect(watcher.update(battery: 61, pluggedIn: false)?.title == "Pilden çalışıyor")
+        #expect(watcher.update(battery: 61, pluggedIn: false)?.title == "Pilde")
         #expect(watcher.update(battery: 20, pluggedIn: false)?.title == "Pil azaldı")
         #expect(watcher.update(battery: 15, pluggedIn: false) == nil)
         #expect(watcher.update(battery: 10, pluggedIn: false)?.detail == "%10")
@@ -544,7 +540,7 @@ struct LiveFeatureTests {
     @MainActor @Test func volumeIndicatorDoesNotHideAnAlert() {
         let center = NoticeCenter()
         center.show(Notice(icon: "timer", title: "Süre doldu"))
-        center.show(Notice(icon: "speaker", title: "Ses", level: 0.5))
+        center.show(Notice(kind: .level, icon: "speaker", title: "Ses", level: 0.5))
         #expect(center.current?.title == "Süre doldu")
     }
 }
@@ -561,7 +557,6 @@ struct IslandPolishTests {
             let closes = dismissal.update(inside: step.inside, interacting: step.interacting, now: step.time)
             #expect(closes == step.closes)
         }
-        #expect(IslandMotion.contractionSeconds < IslandMotion.expansionSeconds)
     }
 
     @Test func lyricHighlightStartsOnCueAndClockKeepsPlayingThroughMetadataRefreshes() throws {
@@ -582,24 +577,8 @@ struct IslandPolishTests {
         #expect(jitter.position == 12)
         #expect(seek.position == 45)
         #expect(start.moved(to: 30, at: 101).elapsed(at: 103) == 32)
-        #expect(MusicView.clock(200) == "03:20")
+        #expect(MusicView.clock(200) == "3:20")
         #expect(MusicView.clock(4_520) == "1:15:20")
-    }
-
-    @Test func morphKeepsNotchAnchoredAndClosesInReverse() {
-        let compact = CGRect(x: 602.5, y: 924, width: 265, height: 32)
-        let expanded = CGRect(x: 547.5, y: 764, width: 375, height: 192)
-        #expect(IslandMotion.eased(-1) == 0)
-        #expect(IslandMotion.eased(2) == 1)
-        for step in 0...10 {
-            let t = Double(step) / 10
-            let frame = IslandMotion.frame(from: compact, to: expanded, at: IslandMotion.eased(t))
-            let reverse = IslandMotion.frame(from: expanded, to: compact, at: IslandMotion.eased(1 - t))
-            #expect(abs(frame.midX - compact.midX) < 0.001)
-            #expect(abs(frame.maxY - compact.maxY) < 0.001)
-            #expect(abs(frame.height - reverse.height) < 0.001)
-        }
-        #expect(IslandMotion.pageSeconds > IslandMotion.expansionSeconds)
     }
 
     @Test func expandedTabsHaveDifferentSizesAndSafeInsets() {

@@ -1,26 +1,14 @@
-import Foundation
+import SwiftUI
 
 enum IslandLayout {
-    static let noticeSize = CGSize(width: 320, height: 36)
-    static let timerRowHeight: CGFloat = 26
-    static let lyricsRowSize = CGSize(width: 345, height: 47)
-
-    // Rows shown under the closed island. A notice briefly replaces the others.
-    static func dropSize(notice: Bool, timer: Bool, lyrics: Bool) -> CGSize {
-        if notice { return noticeSize }
-        return CGSize(width: lyrics ? lyricsRowSize.width : 0,
-                      height: (timer ? timerRowHeight : 0) + (lyrics ? lyricsRowSize.height : 0))
-    }
-
-    // The menu bar draws its icons in the same layer as the island. Beside a physical notch,
-    // stay exactly as wide as the notch unless the user asked for the cover and equalizer.
-    static func compactSize(notchWidth: CGFloat, baseHeight: CGFloat, menuBarHeight: CGFloat,
-                            mediaAvailable: Bool, wings: Bool, drop: CGSize) -> CGSize {
-        let width: CGFloat
-        if notchWidth > 0 { width = wings && mediaAvailable ? notchWidth + 86 : notchWidth }
-        else { width = mediaAvailable ? 193 : 128 }
-        let top = notchWidth > 0 && drop.height > 0 ? max(baseHeight, menuBarHeight) : baseHeight
-        return CGSize(width: max(width, drop.width), height: top + drop.height)
+    // Beside a physical notch the island is exactly as wide as the notch until it has something to show,
+    // because it covers the menu bar icons it reaches.
+    static func compactSize(notchWidth: CGFloat, baseHeight: CGFloat, content: CompactContent) -> CGSize {
+        let wings = content.wing * 2
+        let width = notchWidth > 0
+            ? notchWidth + (wings > 0 ? wings + IslandChrome.compactShoulder * 2 : 0)
+            : max(128, wings + 24 + IslandChrome.compactShoulder * 2)
+        return CGSize(width: max(width, content.row.width), height: baseHeight + content.row.height)
     }
 
     static let visibleUsageCreditRows = 3
@@ -46,8 +34,8 @@ enum IslandLayout {
         case .display:
             return CGSize(width: dockWidth + 30, height: baseHeight + 378)
         case .usage:
-            let creditHeight = usageCreditRows > 0 ? usageCreditDetailHeight(rows: usageCreditRows) + 4 : 0
-            return CGSize(width: dockWidth + 12, height: baseHeight + 282 + creditHeight)
+            let creditHeight = usageCreditRows > 0 ? usageCreditDetailHeight(rows: usageCreditRows) + 47 : 0
+            return CGSize(width: dockWidth + 12, height: baseHeight + 298 + creditHeight)
         case .timer:
             return CGSize(width: dockWidth, height: baseHeight + 226)
         case .shelf:
@@ -59,9 +47,9 @@ enum IslandLayout {
 }
 
 enum NotchPointer {
-    static func isAtTop(_ pointer: CGPoint, screen: CGRect, notchWidth: CGFloat) -> Bool {
-        // Never reach past the notch, or moving to a neighboring menu bar icon would open the island over it.
-        let halfWidth = notchWidth > 0 ? notchWidth / 2 : 70
+    static func isAtTop(_ pointer: CGPoint, screen: CGRect, islandWidth: CGFloat) -> Bool {
+        // Never reach past the island, or moving to a neighboring menu bar icon would open it.
+        let halfWidth = islandWidth / 2
         return abs(pointer.x - screen.midX) <= halfWidth &&
             pointer.y <= screen.maxY + 1 && pointer.y >= screen.maxY - 4
     }
@@ -84,6 +72,8 @@ struct IslandPointerDismissal {
 }
 
 enum IslandChrome {
+    static let compactShoulder: CGFloat = 6
+    static let compactBottomRadius: CGFloat = 12
     static let expandedShoulder: CGFloat = 34
     static let expandedBottomRadius: CGFloat = 44
     static let floatingRadius: CGFloat = 29
@@ -98,27 +88,13 @@ enum IslandChrome {
 }
 
 enum IslandMotion {
-    static let expansionSeconds: TimeInterval = 0.50
-    static let contractionSeconds: TimeInterval = 0.23
-    static let pageSeconds: TimeInterval = 0.56
-
-    static func eased(_ timeFraction: Double) -> CGFloat {
-        let t = CGFloat(min(1, max(0, timeFraction)))
-        return t * t * (3 - 2 * t)
-    }
-
-    static func interpolate(_ start: CGFloat, _ end: CGFloat, at progress: CGFloat) -> CGFloat {
-        start + (end - start) * progress
-    }
-
-    static func frame(from start: CGRect, to end: CGRect, at progress: CGFloat) -> CGRect {
-        CGRect(x: interpolate(start.minX, end.minX, at: progress),
-               y: interpolate(start.minY, end.minY, at: progress),
-               width: interpolate(start.width, end.width, at: progress),
-               height: interpolate(start.height, end.height, at: progress))
-    }
+    static let open = Animation.spring(response: 0.42, dampingFraction: 0.76)
+    static let close = Animation.spring(response: 0.36, dampingFraction: 0.90)
+    static let page = Animation.spring(response: 0.38, dampingFraction: 0.86)
+    static let activity = Animation.spring(response: 0.46, dampingFraction: 0.72)
+    // Transparent room around the island for the spring overshoot and the shadow.
+    static let margin: CGFloat = 44
 }
-
 
 enum IslandDockMotion {
     static let buttonWidth: CGFloat = 28

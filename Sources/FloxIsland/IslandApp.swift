@@ -1,6 +1,6 @@
 import AppKit
 import Combine
-import QuartzCore
+import IOKit.ps
 import SwiftUI
 
 enum IslandTab: String, CaseIterable, Identifiable {
@@ -34,12 +34,23 @@ enum IslandTab: String, CaseIterable, Identifiable {
         case .settings: "gearshape"
         }
     }
+
+    // The order of the icons beside the notch.
+    static let dock: [IslandTab] = [.music, .overview, .usage, .timer, .notes, .clipboard, .shelf, .display]
+
+    func neighbor(_ direction: SwipeTracker.Direction) -> IslandTab? {
+        guard let index = Self.dock.firstIndex(of: self) else { return nil }
+        let target = index + (direction == .next ? 1 : -1)
+        return Self.dock.indices.contains(target) ? Self.dock[target] : nil
+    }
+
+    var scrolls: Bool { [.notes, .clipboard, .shelf, .display, .settings].contains(self) }
 }
 
 @MainActor
 final class IslandState: ObservableObject {
     @Published var expanded = false
-    @Published var openness: CGFloat = 0
+    @Published var compact = CompactContent()
     @Published var expandedSize = CGSize(width: 375, height: 192)
     @Published var compactSize = CGSize(width: 195, height: 32)
     @Published var tab = IslandTab.music
@@ -47,9 +58,7 @@ final class IslandState: ObservableObject {
     @Published var notchHeight: CGFloat = 32
     @Published var navigationTopInset: CGFloat = 0
     @Published var stats = StatsSnapshot()
-    @Published var miniLyricsVisible = false
-    @Published var wings = false
-    @Published var stripHeight: CGFloat = 32
+    var size: CGSize { expanded ? expandedSize : compactSize }
 
     let history: History
     let clipboardPreviewTargets = ClipboardPreviewTargets()
@@ -61,6 +70,9 @@ final class IslandState: ObservableObject {
     let timer = FocusTimer()
     let notices = NoticeCenter()
     let shelf: Shelf
+    let downloads = DownloadMonitor()
+    let claude = ClaudeHookSetting()
+    @Published var nudge: CGFloat = 0
     var toggle: (() -> Void)?
     var select: ((IslandTab) -> Void)?
     var openClipboardPreview: ((URL) -> Void)?
@@ -79,7 +91,8 @@ final class IslandState: ObservableObject {
 }
 
 final class IslandPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    var acceptsKeyboard = true
+    override var canBecomeKey: Bool { acceptsKeyboard }
     override var canBecomeMain: Bool { false }
 }
 
@@ -97,6 +110,14 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
     private var localEvents: Any?
     private var globalEvents: Any?
     private var timers: [Timer] = []
+    private var lyricsVisible = false
+    private var musicVisible = false
+    private var musicFade: Task<Void, Never>?
+    private var powerSource: CFRunLoopSource?
+    private var islandFrame = CGRect.zero
+    // Takes and drops key status so the closed island can release the keyboard without leaving the screen.
+    private let keyRelease = IslandPanel(contentRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     private var lyricsVisibility: AnyCancellable?
     private var detailHeight: AnyCancellable?
     private var usageDetailHeight: AnyCancellable?
@@ -107,28 +128,20 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
     private let audio = AudioOutput()
     private var powerWatcher = PowerWatcher()
     private var usageWatcher = UsageWatcher()
+    private var announcer = TrackAnnouncer()
     private var idleDragCount = NSPasteboard(name: .drag).changeCount
     private var pointerDismissal = IslandPointerDismissal()
+    private var swipe = SwipeTracker()
     private var trackingMenus = 0
     private var edgeMustBeExited = false
-    private var displayLink: CADisplayLink?
-    private var motion: Motion?
     private var didLayout = false
-
-    private struct Motion {
-        let startFrame: CGRect
-        let endFrame: CGRect
-        let startOpenness: CGFloat
-        let endOpenness: CGFloat
-        let startedAt: CFTimeInterval
-        let duration: TimeInterval
-    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         panel = IslandPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
-        // The menu bar and its icons share this level. The closed island stays inside the notch to leave them visible.
-        panel.level = .mainMenu
+        // One level above the menu bar, or its icons can end up drawn over the island's text.
+        // The idle island stays inside the notch to leave them visible.
+        panel.level = .statusBar
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.appearance = NSAppearance(named: .darkAqua)
@@ -142,6 +155,9 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
         host.sizingOptions = []
         host.safeAreaRegions = []
         panel.contentView = host
+        panel.ignoresMouseEvents = true
+        keyRelease.alphaValue = 0
+        keyRelease.ignoresMouseEvents = true
 
         state.toggle = { [weak self] in self?.setExpanded(!(self?.state.expanded ?? false)) }
         state.select = { [weak self] tab in self?.select(tab) }
@@ -151,8 +167,9 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
         layout()
         panel.orderFrontRegardless()
 
-        localEvents = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) {
+        localEvents = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]) {
             [weak self] event in
+            if event.type == .scrollWheel { return self?.handleSwipe(event) == true ? nil : event }
             guard let self, state.expanded else { return event }
             if event.type == .keyDown, handleClipboardPreviewKey(event) { return nil }
             if event.type == .keyDown, event.keyCode == 53 {
@@ -181,7 +198,7 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
                 clipboardPreview.dismiss(restoreFocus: false)
                 return
             }
-            guard !isPresentingMenu, !panel.frame.contains(NSEvent.mouseLocation) else { return }
+            guard !isPresentingMenu, !islandFrame.contains(NSEvent.mouseLocation) else { return }
             setExpanded(false)
         }
 
@@ -200,8 +217,8 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
             .receive(on: RunLoop.main)
             .sink { [weak self] visible in
                 guard let self else { return }
-                state.miniLyricsVisible = visible
-                if !state.expanded { layout() }
+                lyricsVisible = visible
+                layout()
             }
 
         detailHeight = Publishers.CombineLatest4(state.music.$lyricsEnabled, state.music.$lyrics,
@@ -212,13 +229,13 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
             .removeDuplicates()
             .receive(on: RunLoop.main).sink { [weak self] _ in
                 guard let self, state.expanded, state.tab == .music else { return }
-                layout()
+                layout(IslandMotion.page)
             }
-        compactSize = state.music.$track.map { $0 != nil }.removeDuplicates()
-            .receive(on: RunLoop.main).sink { [weak self] _ in self?.layout() }
+        compactSize = state.music.$track.map { $0?.playing }.removeDuplicates()
+            .receive(on: RunLoop.main).sink { [weak self] playing in self?.showMusic(playing: playing) }
         usageDetailHeight = state.usage.$values.receive(on: RunLoop.main).sink { [weak self] _ in
             guard let self, state.expanded, state.tab == .usage else { return }
-            layout()
+            layout(IslandMotion.page)
         }
         configureLiveFeatures()
         state.music.start()
@@ -241,7 +258,7 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         clipboardPreview.dismiss(animated: false, restoreFocus: false)
-        displayLink?.invalidate()
+        if let powerSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .commonModes) }
         state.music.stop()
         state.display.stop()
         hotKeys.stop()
@@ -250,6 +267,7 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
         if let localEvents { NSEvent.removeMonitor(localEvents) }
         if let globalEvents { NSEvent.removeMonitor(globalEvents) }
         NotificationCenter.default.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
     }
 
     private func schedule(every interval: TimeInterval, action: @escaping @MainActor () -> Void) {
@@ -272,7 +290,30 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
         mediaKeys.setEnabled(state.preferences.replaceSystemHUD)
     }
 
+    // Playing music sits beside the notch. A paused player steps aside so the menu bar icons return.
+    private func showMusic(playing: Bool?) {
+        musicFade?.cancel()
+        if playing == false, musicVisible {
+            musicFade = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                self?.musicVisible = false
+                self?.layout()
+            }
+            return
+        }
+        musicVisible = playing == true
+        layout()
+    }
+
     private func configureLiveFeatures() {
+        // Plugging in reports at once instead of waiting for the next sample.
+        powerSource = IOPSNotificationCreateRunLoopSource({ context in
+            guard let context else { return }
+            let delegate = Unmanaged<IslandDelegate>.fromOpaque(context).takeUnretainedValue()
+            MainActor.assumeIsolated { delegate.sampleStats() }
+        }, Unmanaged.passUnretained(self).toOpaque())?.takeRetainedValue()
+        if let powerSource { CFRunLoopAddSource(CFRunLoopGetMain(), powerSource, .commonModes) }
+
         let preferences = state.preferences
         for publisher in [state.timer.objectWillChange, state.notices.objectWillChange] {
             publisher.receive(on: RunLoop.main).sink { [weak self] _ in self?.layout() }.store(in: &subscriptions)
@@ -301,9 +342,33 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
         }
         audio.onBluetoothDevice = { [weak self] name in
             guard let self, state.preferences.deviceAlerts else { return }
-            state.notices.show(Notice(icon: name.contains("AirPods") ? "airpodspro" : "headphones", title: name, detail: "Bağlandı"))
+            showHeadphones(name)
         }
         audio.start()
+
+        state.downloads.onFinish = { [weak self] file in
+            let present = file.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+            self?.state.notices.show(Notice(kind: .message, icon: "arrow.down.circle.fill", title: file?.lastPathComponent ?? "İndirme",
+                                            detail: "İndirildi", tint: .blue, file: present), seconds: 5)
+        }
+        state.downloads.$fraction.map { $0 != nil }.removeDuplicates().receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.layout() }.store(in: &subscriptions)
+        preferences.$downloadAlerts.sink { [weak self] in self?.state.downloads.setEnabled($0) }.store(in: &subscriptions)
+        // Title and artist can arrive one after the other, so wait until they settle.
+        state.music.$track.map { track in track.map { TrackAnnouncer.Input(title: $0.song.title, artist: $0.song.artist, playing: $0.playing) } }
+            .removeDuplicates()
+            .debounce(for: .milliseconds(450), scheduler: RunLoop.main)
+            .sink { [weak self] track in
+                guard let self, let notice = announcer.update(track), state.preferences.trackAlerts, state.preferences.sideArtwork,
+                      !state.expanded else { return }
+                state.notices.show(notice, seconds: 3)
+            }.store(in: &subscriptions)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(screenUnlocked),
+                                                            name: Notification.Name("com.apple.screenIsUnlocked"), object: nil,
+                                                            suspensionBehavior: .deliverImmediately)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(claudeReported(_:)),
+                                                            name: ClaudeHooks.notification, object: nil,
+                                                            suspensionBehavior: .deliverImmediately)
         mediaKeys.handle = { [weak self] key, fine in self?.handleMediaKey(key, fine: fine) ?? false }
 
         state.usage.$values.sink { [weak self] values in
@@ -316,10 +381,64 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func showHeadphones(_ name: String) {
+        var notice = Notice(kind: .device, icon: name.contains("AirPods") ? "airpodspro" : "headphones", title: name, detail: "Bağlandı")
+        state.notices.show(notice, seconds: 5)
+        Task {
+            // The levels can reach macOS a few seconds after the sound output does.
+            for _ in 0..<4 {
+                notice.parts = await HeadphoneBattery.read(name)
+                if !notice.parts.isEmpty { return state.notices.show(notice, seconds: 5) }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    @objc private func screenUnlocked() {
+        guard state.preferences.unlockAlerts else { return }
+        Task {
+            // The desktop is still fading in when macOS reports the unlock.
+            try? await Task.sleep(for: .milliseconds(350))
+            state.notices.show(Notice(kind: .unlock, icon: "lock.open.fill", title: "Kilit açıldı"), seconds: 2)
+        }
+    }
+
+    @objc private func claudeReported(_ notification: Notification) {
+        guard state.claude.enabled, let notice = ClaudeHooks.notice(from: notification.userInfo) else { return }
+        state.notices.show(notice, seconds: notice.waiting ? 8 : 5)
+    }
+
+    // Two fingers sideways: tracks on the closed island, tabs in the open panel.
+    private func handleSwipe(_ event: NSEvent) -> Bool {
+        guard event.window === panel, clipboardPreview.window == nil, event.hasPreciseScrollingDeltas else { return false }
+        if event.phase == .began { swipe.begin() }
+        guard event.phase == .began || event.phase == .changed else { return swipe.horizontal }
+        let sign: CGFloat = event.isDirectionInvertedFromDevice ? 1 : -1
+        guard let direction = swipe.move(x: event.scrollingDeltaX * sign, y: event.scrollingDeltaY * sign) else {
+            return swipe.horizontal
+        }
+        if state.expanded {
+            if let tab = state.tab.neighbor(direction) {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                select(tab)
+            }
+        } else if state.music.track != nil {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            withAnimation(IslandStyle.press) { state.nudge = direction == .next ? -9 : 9 }
+            Task {
+                async let command: Void = state.music.control(direction == .next ? .next : .previous)
+                try? await Task.sleep(for: .milliseconds(130))
+                withAnimation(IslandMotion.activity) { state.nudge = 0 }
+                await command
+            }
+        }
+        return true
+    }
+
     private func showVolume(_ level: Double, muted: Bool) {
         let icon = muted || level == 0 ? "speaker.slash.fill" : level < 0.34 ? "speaker.wave.1.fill"
             : level < 0.67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
-        state.notices.show(Notice(icon: icon, title: "Ses", level: muted ? 0 : level), seconds: 1.4)
+        state.notices.show(Notice(kind: .level, icon: icon, title: "Ses", level: muted ? 0 : level), seconds: 1.4)
     }
 
     // Returns false when this Mac cannot apply the change, so macOS handles the key.
@@ -336,7 +455,7 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
                   let level = PhysicalBrightness.read(on: id) else { return false }
             let target = min(1, max(0, level + (key == .brightnessUp ? step : -step)))
             guard PhysicalBrightness.set(target, on: id) else { return false }
-            state.notices.show(Notice(icon: "sun.max.fill", title: "Parlaklık", level: target), seconds: 1.4)
+            state.notices.show(Notice(kind: .level, icon: "sun.max.fill", title: "Parlaklık", level: target), seconds: 1.4)
         }
         return true
     }
@@ -401,7 +520,7 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func screensChanged() {
         clipboardPreview.dismiss(animated: false)
-        layout(immediate: true)
+        layout(nil)
         state.display.reloadDevices()
         if state.expanded, state.tab == .display { Task { await state.display.refresh() } }
     }
@@ -411,37 +530,33 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func select(_ tab: IslandTab) {
-        if state.tab != tab {
-            clipboardPreview.dismiss(animated: false, restoreFocus: false)
-            if state.expanded && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                withAnimation(.easeInOut(duration: 0.33)) { state.tab = tab }
-            } else {
-                state.tab = tab
-            }
-        }
-        setExpanded(true)
+        if state.tab != tab { clipboardPreview.dismiss(animated: false, restoreFocus: false) }
+        setExpanded(true, tab: tab)
     }
 
-    private func setExpanded(_ expanded: Bool, byHover: Bool = false) {
-        if expanded != state.expanded { pointerDismissal = IslandPointerDismissal() }
+    private func setExpanded(_ expanded: Bool, tab: IslandTab? = nil, byHover: Bool = false) {
+        let changes = expanded != state.expanded
+        if changes { pointerDismissal = IslandPointerDismissal() }
         if !expanded {
             edgeMustBeExited = true
             clipboardPreview.dismiss(animated: false, restoreFocus: false)
         }
-        state.expanded = expanded
-        layout()
+        layout(changes ? (expanded ? IslandMotion.open : IslandMotion.close) : IslandMotion.page) {
+            if let tab { state.tab = tab }
+            state.expanded = expanded
+        }
+        panel.acceptsKeyboard = expanded
         if expanded {
+            panel.ignoresMouseEvents = false
             if byHover {
                 _ = pointerDismissal.update(inside: true, interacting: false, now: 0)
                 panel.orderFrontRegardless()
+            } else {
+                panel.makeKeyAndOrderFront(nil)
             }
-            else { panel.makeKeyAndOrderFront(nil) }
-        } else {
-            // Only ordering the panel out returns keyboard focus to the user's active app.
-            if panel.isKeyWindow {
-                panel.orderOut(nil)
-                panel.orderFrontRegardless()
-            }
+        } else if panel.isKeyWindow {
+            keyRelease.makeKeyAndOrderFront(nil)
+            keyRelease.orderOut(nil)
         }
     }
 
@@ -477,107 +592,82 @@ final class IslandDelegate: NSObject, NSApplicationDelegate {
         let draggingFile = isDraggingFile
         guard let screen = targetScreen else { return }
         let point = NSEvent.mouseLocation
-        let atEdge = NotchPointer.isAtTop(point, screen: screen.frame, notchWidth: state.notchWidth)
+        let atEdge = NotchPointer.isAtTop(point, screen: screen.frame,
+                                          islandWidth: max(state.compactSize.width, state.notchWidth))
         if !atEdge { edgeMustBeExited = false }
+        // The window is larger than the island. Clicks beside the island must reach whatever is behind it.
+        if islandFrame.contains(point) {
+            if panel.ignoresMouseEvents { panel.ignoresMouseEvents = false }
+        } else if !panel.ignoresMouseEvents, NSEvent.pressedMouseButtons == 0, !isPresentingMenu {
+            panel.ignoresMouseEvents = true
+        }
         if !state.expanded {
             guard atEdge, !edgeMustBeExited else { return }
-            state.tab = draggingFile ? .shelf : .music
-            setExpanded(true, byHover: true)
-        } else if pointerDismissal.update(inside: atEdge || panel.frame.insetBy(dx: -3, dy: -3).contains(point),
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            setExpanded(true, tab: draggingFile ? .shelf : .music, byHover: true)
+        } else if pointerDismissal.update(inside: atEdge || islandFrame.insetBy(dx: -3, dy: -3).contains(point),
                                           interacting: isPresentingMenu || isEditingText || NSEvent.pressedMouseButtons != 0,
                                           now: ProcessInfo.processInfo.systemUptime) {
             setExpanded(false)
         }
     }
 
-    private func layout(immediate: Bool = false) {
-        guard let screen = targetScreen else { return }
+    private func layout(_ animation: Animation? = IslandMotion.activity, change: () -> Void = {}) {
+        guard let screen = targetScreen else { change(); return }
         let left = screen.auxiliaryTopLeftArea?.width ?? 0
         let right = screen.auxiliaryTopRightArea?.width ?? 0
         let hasNotch = screen.safeAreaInsets.top > 0 && left > 0 && right > 0
         let physicalWidth = hasNotch ? max(0, screen.frame.width - left - right) : 0
         let baseHeight = hasNotch ? screen.safeAreaInsets.top : 32
-        if state.notchWidth != physicalWidth { state.notchWidth = physicalWidth }
-        if state.notchHeight != baseHeight { state.notchHeight = baseHeight }
         let baseWidth = hasNotch ? physicalWidth + 16 : 128
         let top = screen.frame.maxY - (hasNotch ? 0 : 7)
         let menuBarBottom = min(screen.visibleFrame.maxY,
                                 screen.frame.maxY - max(screen.safeAreaInsets.top, NSStatusBar.system.thickness))
         let navigationTopInset = max(0, top - menuBarBottom)
-        if state.navigationTopInset != navigationTopInset { state.navigationTopInset = navigationTopInset }
-        let mediaAvailable = state.music.track != nil
-        let wings = hasNotch && mediaAvailable && state.preferences.sideArtwork
-        if state.wings != wings { state.wings = wings }
-        let drop = IslandLayout.dropSize(notice: state.notices.current != nil, timer: state.timer.active,
-                                         lyrics: state.miniLyricsVisible)
-        let menuBarHeight = baseHeight + navigationTopInset
-        let compact = IslandLayout.compactSize(notchWidth: physicalWidth, baseHeight: baseHeight, menuBarHeight: menuBarHeight,
-                                               mediaAvailable: mediaAvailable, wings: wings, drop: drop)
-        let stripHeight = compact.height - drop.height
-        if state.stripHeight != stripHeight { state.stripHeight = stripHeight }
-        func expandedPageSize() -> CGSize {
-            let proposed = IslandLayout.size(baseWidth: baseWidth, baseHeight: baseHeight,
-                                             hasNotch: hasNotch, tab: state.tab,
-                                             expandedLyrics: state.music.showsExpandedLyrics,
-                                             usageCreditRows: state.usage.creditDetailRows,
-                                             musicError: state.music.error != nil)
-            let height = proposed.height + navigationTopInset
+        func pageSize(_ tab: IslandTab, lyrics: Bool, error: Bool, creditRows: Int) -> CGSize {
+            let proposed = IslandLayout.size(baseWidth: baseWidth, baseHeight: baseHeight, hasNotch: hasNotch, tab: tab,
+                                             expandedLyrics: lyrics, usageCreditRows: creditRows, musicError: error)
             return CGSize(width: min(proposed.width, screen.frame.width - 20),
-                          height: min(height, screen.frame.height - 20))
+                          height: min(proposed.height + navigationTopInset, screen.frame.height - 20))
         }
 
-        if compact != state.compactSize { state.compactSize = compact }
-        if state.expanded {
-            let expanded = expandedPageSize()
-            if expanded != state.expandedSize { state.expandedSize = expanded }
-        }
-        let content = state.expanded ? state.expandedSize : compact
-        let frame = CGRect(x: floor(screen.frame.midX - content.width / 2), y: top - content.height,
-                           width: content.width, height: content.height)
-        let endOpenness: CGFloat = state.expanded ? 1 : 0
-        if immediate || !didLayout || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            didLayout = true
-            stopMotion()
-            panel.setFrame(frame, display: true)
-            state.openness = endOpenness
-            return
-        }
-        if motion?.endFrame == frame && motion?.endOpenness == endOpenness { return }
-        if panel.frame == frame && state.openness == endOpenness { stopMotion(); return }
+        let largest = IslandTab.allCases
+            .map { pageSize($0, lyrics: true, error: true, creditRows: IslandLayout.visibleUsageCreditRows) }
+            .reduce(CGSize.zero) { CGSize(width: max($0.width, $1.width), height: max($0.height, $1.height)) }
+        let window = CGSize(width: largest.width + IslandMotion.margin * 2, height: largest.height + IslandMotion.margin)
+        let windowFrame = CGRect(x: (screen.frame.midX - window.width / 2).rounded(), y: top - window.height,
+                                 width: window.width, height: window.height)
+        if panel.frame != windowFrame { panel.setFrame(windowFrame, display: true) }
 
-        let hasExpansion = state.openness != endOpenness
-        motion = Motion(startFrame: panel.frame, endFrame: frame, startOpenness: state.openness,
-                        endOpenness: endOpenness, startedAt: CACurrentMediaTime(),
-                        duration: hasExpansion ? (state.expanded ? IslandMotion.expansionSeconds : IslandMotion.contractionSeconds)
-                            : IslandMotion.pageSeconds)
-        if displayLink == nil {
-            let link = screen.displayLink(target: self, selector: #selector(animateFrame(_:)))
-            displayLink = link
-            link.add(to: .main, forMode: .common)
+        let still = !didLayout || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        didLayout = true
+        withAnimation(still ? nil : animation) {
+            change()
+            func set<Value: Equatable>(_ path: ReferenceWritableKeyPath<IslandState, Value>, _ value: Value) {
+                if state[keyPath: path] != value { state[keyPath: path] = value }
+            }
+            let content = CompactContent(notice: state.notices.current, timer: state.timer.active,
+                                         music: musicVisible && state.preferences.sideArtwork,
+                                         download: state.downloads.fraction != nil, lyrics: lyricsVisible)
+            set(\.notchWidth, physicalWidth)
+            set(\.notchHeight, baseHeight)
+            set(\.navigationTopInset, navigationTopInset)
+            set(\.compact, content)
+            set(\.compactSize, IslandLayout.compactSize(notchWidth: physicalWidth, baseHeight: baseHeight, content: content))
+            if state.expanded {
+                set(\.expandedSize, pageSize(state.tab, lyrics: state.music.showsExpandedLyrics,
+                                             error: state.music.error != nil, creditRows: state.usage.creditDetailRows))
+            }
         }
-    }
-
-    @objc private func animateFrame(_ link: CADisplayLink) {
-        guard let motion else { stopMotion(); return }
-        let elapsed = (link.targetTimestamp - motion.startedAt) / motion.duration
-        let progress = IslandMotion.eased(elapsed)
-        if motion.startOpenness != motion.endOpenness {
-            state.openness = IslandMotion.interpolate(motion.startOpenness, motion.endOpenness, at: progress)
-        }
-        panel.setFrame(IslandMotion.frame(from: motion.startFrame, to: motion.endFrame, at: progress), display: true)
-        if elapsed >= 1 { stopMotion() }
-    }
-
-    private func stopMotion() {
-        displayLink?.invalidate()
-        displayLink = nil
-        motion = nil
+        let size = state.size
+        islandFrame = CGRect(x: screen.frame.midX - size.width / 2, y: top - size.height, width: size.width, height: size.height)
     }
 }
 
 @main
 struct FloxIslandApp {
     @MainActor static func main() {
+        if CommandLine.arguments.contains(ClaudeHooks.argument) { return ClaudeHooks.runAsHook() }
         let app = NSApplication.shared
         let delegate = IslandDelegate()
         app.delegate = delegate

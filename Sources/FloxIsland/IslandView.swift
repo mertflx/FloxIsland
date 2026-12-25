@@ -3,58 +3,82 @@ import SwiftUI
 // Command Line Tools can use the SwiftUI property wrapper without the Xcode macro.
 typealias ViewState<Value> = SwiftUI.State<Value>
 
+private struct IslandOutline: Shape {
+    let hasNotch: Bool
+    var shoulder: CGFloat
+    var bottom: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { .init(shoulder, bottom) }
+        set { shoulder = newValue.first; bottom = newValue.second }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let radius = max(0, min(bottom, rect.height / 2, rect.width / 4))
+        return hasNotch
+            ? NotchShape(topCornerRadius: max(0, min(shoulder, rect.height / 2)), bottomCornerRadius: radius).path(in: rect)
+            : DynamicIslandShape(cornerRadius: radius).path(in: rect)
+    }
+}
+
+// The window never changes size. Only this shape and its contents animate inside it.
 struct IslandView: View {
     @ObservedObject var state: IslandState
     @ObservedObject var history: History
     @ObservedObject var music: MusicControls
     @ObservedObject var display: DisplayControls
+    @Namespace private var art
+    @Namespace private var dock
+    @ViewState private var dropTargeted = false
+
     var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .top) {
-                if state.openness < 1 {
-                    compactContent
-                        .frame(width: state.compactSize.width, height: state.compactSize.height, alignment: .top)
-                        .opacity(Double(max(0, 1 - state.openness * 2)))
-                        .allowsHitTesting(!state.expanded && state.openness < 0.12)
-                        .accessibilityHidden(state.expanded)
-                }
-                if state.expanded || state.openness > 0 {
-                    VStack(spacing: 0) {
-                        navigation.padding(.top, state.navigationTopInset)
-                        ZStack(alignment: .top) {
-                            content.id(state.tab).transition(.opacity)
-                        }
-                        .overlay(alignment: .bottom) { ExpandedNotice(notices: state.notices) }
+        ZStack(alignment: .top) {
+            if state.expanded {
+                VStack(spacing: 0) {
+                    navigation.padding(.top, state.navigationTopInset)
+                    ZStack(alignment: .top) {
+                        content.id(state.tab).transition(.islandPage)
                     }
-                    .frame(width: state.expandedSize.width, height: state.expandedSize.height, alignment: .top)
-                    .opacity(Double(min(1, state.openness * 1.65)))
-                    .allowsHitTesting(state.expanded && state.openness > 0.45)
-                    .accessibilityHidden(!state.expanded)
+                    .overlay(alignment: .bottom) { expandedNotice }
                 }
-            }
-            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
-            .background {
-                ZStack {
-                    Color.black
-                    if state.tab == .music, let tint = music.coverColor, state.openness > 0 {
-                        RadialGradient(colors: [Color(nsColor: tint).opacity(0.32), .clear],
-                                       center: UnitPoint(x: 0.2, y: 0.24), startRadius: 10,
-                                       endRadius: max(1, geometry.size.width * 0.55))
-                            .opacity(Double(state.openness))
-                    }
+                .frame(width: state.expandedSize.width, height: state.expandedSize.height, alignment: .top)
+                .transition(.asymmetric(
+                    insertion: .scale(scale: state.tab.scrolls ? 1 : 0.9, anchor: .top).combined(with: .opacity),
+                    removal: .scale(scale: 0.92, anchor: .top).combined(with: .opacity.animation(.easeOut(duration: 0.14)))
+                ))
+            } else {
+                CompactIsland(content: state.compact, notchWidth: state.notchWidth, height: state.notchHeight, art: art,
+                              music: music, timer: state.timer, downloads: state.downloads) { tab in
+                    if let tab { state.select?(tab) } else { state.toggle?() }
                 }
-            }
-            .mask { outline }
-            .overlay {
-                if !hangs { outline.stroke(.white.opacity(0.16), lineWidth: 1).mask { outline }.allowsHitTesting(false) }
-            }
-            .contentShape(outline)
-            .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                guard state.expanded, state.shelf.accept(providers) else { return false }
-                state.select?(.shelf)
-                return true
+                .offset(x: state.nudge)
+                .frame(width: state.compactSize.width, height: state.compactSize.height, alignment: .top)
+                .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.16).delay(0.07)),
+                                        removal: .opacity.animation(.easeOut(duration: 0.08))))
             }
         }
+        .frame(width: state.size.width, height: state.size.height, alignment: .top)
+        .background {
+            ZStack {
+                Color.black
+                if state.expanded, state.tab == .music, let tint = music.coverColor {
+                    RadialGradient(colors: [Color(nsColor: tint).opacity(0.32), .clear],
+                                   center: UnitPoint(x: 0.2, y: 0.24), startRadius: 10,
+                                   endRadius: max(1, state.expandedSize.width * 0.55))
+                        .transition(.opacity)
+                }
+            }
+        }
+        .clipShape(outline)
+        .overlay { outline.stroke(.white.opacity(state.expanded ? 0.07 : 0), lineWidth: 1).clipShape(outline).allowsHitTesting(false) }
+        .contentShape(outline)
+        .shadow(color: .black.opacity(state.expanded ? 0.5 : 0), radius: 16, y: 6)
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            guard state.expanded, state.shelf.accept(providers) else { return false }
+            state.select?(.shelf)
+            return true
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, .dark)
         .foregroundStyle(.white)
         .tint(.white)
@@ -63,83 +87,27 @@ struct IslandView: View {
         }
     }
 
-    private var hangs: Bool { state.openness == 0 && state.notchWidth > 0 && !state.wings }
-
-    private var outline: AnyShape {
-        let openness = state.openness
-        if hangs { return AnyShape(HangingNotchShape(neckWidth: state.notchWidth, neckHeight: state.stripHeight)) }
-        if state.notchWidth > 0 {
-            return AnyShape(NotchShape(
-                topCornerRadius: IslandMotion.interpolate(8, IslandChrome.expandedShoulder, at: openness),
-                bottomCornerRadius: IslandMotion.interpolate(11, IslandChrome.expandedBottomRadius, at: openness)
-            ))
-        }
-        return AnyShape(DynamicIslandShape(cornerRadius: IslandMotion.interpolate(16, IslandChrome.floatingRadius, at: openness)))
+    private var outline: IslandOutline {
+        let hasNotch = state.notchWidth > 0
+        return IslandOutline(hasNotch: hasNotch,
+                             shoulder: state.expanded ? IslandChrome.expandedShoulder : IslandChrome.compactShoulder,
+                             bottom: state.expanded ? (hasNotch ? IslandChrome.expandedBottomRadius : IslandChrome.floatingRadius)
+                                 : state.compact.row.height > 0 ? 20 : hasNotch ? IslandChrome.compactBottomRadius : 16)
     }
 
-    private var compactContent: some View {
-        VStack(spacing: 0) {
-            if state.notchWidth > 0 && !state.wings {
-                Color.clear.frame(height: state.stripHeight)
-            } else {
-                compact.frame(height: state.stripHeight, alignment: .top)
-            }
-            CompactRows(notices: state.notices, timer: state.timer, openTimer: { state.select?(.timer) }) { lyricsRow }
+    @ViewBuilder private var expandedNotice: some View {
+        if let notice = state.compact.notice {
+            NoticeRow(notice: notice).frame(width: 300, height: 34)
+                .background(Color(white: 0.2), in: Capsule())
+                .padding(.bottom, 8)
+                .allowsHitTesting(false)
+                .transition(.islandItem)
         }
-    }
-
-    @ViewBuilder private var lyricsRow: some View {
-        if state.miniLyricsVisible, let track = music.track {
-            Button {
-                state.select?(.music)
-            } label: {
-                TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !track.playing)) { _ in
-                    SyncedLyricsRows(lines: music.lyrics.lines, time: track.elapsed, compact: true)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                }
-                .padding(.horizontal, 25)
-                .frame(height: 43)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(IslandButtonStyle(bare: true))
-            .accessibilityHint("Müzik görünümünü açar")
-        }
-    }
-
-    private var compact: some View {
-        Button { state.toggle?() } label: {
-            HStack(spacing: 0) {
-                if music.track != nil {
-                    PlayerArtwork(image: music.cover, size: 21, radius: 5)
-                        .frame(maxWidth: .infinity)
-                } else {
-                    Color.clear
-                }
-                if state.notchWidth > 0 { Color.clear.frame(width: state.notchWidth) }
-                if let track = music.track {
-                    PlayerEqualizer(playing: track.playing)
-                        .frame(width: 21, height: 14)
-                        .frame(maxWidth: .infinity)
-                } else if state.notchWidth == 0 {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.55))
-                        .padding(.trailing, 10)
-                } else {
-                    Color.clear
-                }
-            }
-            .padding(.horizontal, state.notchWidth > 0 ? 12 : 9)
-            .frame(height: state.notchHeight)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(IslandButtonStyle(bare: true))
-        .accessibilityLabel("Flox Island’ı aç")
     }
 
     private var navigation: some View {
         HStack(spacing: 0) {
-            IslandDock(tabs: [.music, .overview, .usage, .timer], selection: state.tab, select: { state.select?($0) })
+            IslandDock(tabs: [.music, .overview, .usage, .timer], selection: state.tab, pill: dock, select: { state.select?($0) })
                 .frame(maxWidth: .infinity, alignment: state.notchWidth > 0 ? .trailing : .center)
 
             if state.notchWidth > 0 {
@@ -151,7 +119,7 @@ struct IslandView: View {
                 .accessibilityLabel("Flox Island’ı kapat")
             }
 
-            IslandDock(tabs: [.notes, .clipboard, .shelf, .display], selection: state.tab, select: { state.select?($0) })
+            IslandDock(tabs: [.notes, .clipboard, .shelf, .display], selection: state.tab, pill: dock, select: { state.select?($0) })
                 .frame(maxWidth: .infinity, alignment: state.notchWidth > 0 ? .leading : .center)
         }
         .frame(height: state.notchHeight + 8)
@@ -160,7 +128,7 @@ struct IslandView: View {
 
     @ViewBuilder private var content: some View {
         if state.tab == .music {
-            MusicView(music: music)
+            MusicView(music: music, art: art)
                 .padding(.horizontal, state.notchWidth > 0 ? 54 : 25)
                 .padding(.top, 4)
                 .padding(.bottom, 17)
@@ -169,7 +137,7 @@ struct IslandView: View {
                 if state.tab != .notes && state.tab != .usage {
                     HStack {
                         Text(state.tab.title)
-                            .font(.system(size: 18, weight: .semibold))
+                            .font(.system(size: 20, weight: .bold))
                             .accessibilityAddTraits(.isHeader)
                         Spacer()
                         if state.tab == .settings {
@@ -191,12 +159,12 @@ struct IslandView: View {
                         state.openClipboardPreview?($0)
                     }
                 case .timer: FocusTimerView(timer: state.timer)
-                case .shelf: ShelfView(shelf: state.shelf)
+                case .shelf: ShelfView(shelf: state.shelf, targeted: dropTargeted)
                 case .display: DisplayView(display: display)
                 case .settings:
                     ScrollView {
-                        IslandSettingsView(preferences: state.preferences, loginItem: state.loginItem)
-                    }.scrollIndicators(.hidden)
+                        IslandSettingsView(preferences: state.preferences, loginItem: state.loginItem, claude: state.claude)
+                    }.islandScroll()
                 case .usage: UsageView(usage: state.usage)
                 case .music: EmptyView()
                 }
@@ -209,53 +177,10 @@ struct IslandView: View {
     }
 }
 
-private struct CompactRows<Lyrics: View>: View {
-    @ObservedObject var notices: NoticeCenter
-    @ObservedObject var timer: FocusTimer
-    let openTimer: () -> Void
-    @ViewBuilder let lyrics: () -> Lyrics
-
-    var body: some View {
-        if let notice = notices.current {
-            NoticeRow(notice: notice).frame(height: IslandLayout.noticeSize.height)
-        } else {
-            if timer.active {
-                Button(action: openTimer) {
-                    TimelineView(.periodic(from: .now, by: 0.5)) { context in
-                        HStack(spacing: 6) {
-                            Image(systemName: timer.paused ? "pause.fill" : timer.phase.icon)
-                            Text(MusicView.clock(timer.remaining(at: context.date).rounded(.up))).monospacedDigit()
-                        }
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(timer.paused ? 0.5 : 0.9))
-                        .frame(maxWidth: .infinity)
-                    }
-                    .frame(height: IslandLayout.timerRowHeight)
-                }
-                .buttonStyle(IslandButtonStyle(bare: true))
-                .accessibilityHint("Zamanlayıcıyı açar")
-            }
-            lyrics()
-        }
-    }
-}
-
-private struct ExpandedNotice: View {
-    @ObservedObject var notices: NoticeCenter
-
-    var body: some View {
-        if let notice = notices.current {
-            NoticeRow(notice: notice).frame(width: 300, height: 34)
-                .background(Color(white: 0.2), in: Capsule())
-                .padding(.bottom, 8)
-                .allowsHitTesting(false)
-        }
-    }
-}
-
 private struct IslandDock: View {
     let tabs: [IslandTab]
     let selection: IslandTab
+    let pill: Namespace.ID
     let select: (IslandTab) -> Void
 
     @ViewState private var pointer: CGFloat?
@@ -270,9 +195,12 @@ private struct IslandDock: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white.opacity(tab == selection ? 1 : 0.54 + influence * 0.36))
                         .frame(width: 25, height: 25)
-                        .background(.white.opacity((tab == selection ? 0.13 : 0.045) + influence * 0.11),
-                                    in: RoundedRectangle(cornerRadius: 8))
-                        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.08 + influence * 0.1)) }
+                        .background(.white.opacity(influence * 0.12), in: Circle())
+                        .background {
+                            if tab == selection {
+                                Circle().fill(.white.opacity(0.2)).matchedGeometryEffect(id: "selection", in: pill)
+                            }
+                        }
                         .scaleEffect(1 + 0.32 * influence)
                         .offset(y: -2 * influence)
                         .frame(width: IslandDockMotion.buttonWidth, height: 31)
@@ -302,24 +230,26 @@ private struct OverviewView: View {
     @ViewState private var processes: [ProcessUsage]?
 
     var body: some View {
-        VStack(spacing: 0) {
-            metric("İşlemci", icon: "cpu", value: stats.cpu.map(percent) ?? "—")
-                .modifier(processDetails(for: .cpu))
-                .zIndex(hoveredMetric == .cpu ? 1 : 0)
-            Divider()
-            metric("Bellek", icon: "memorychip", value: stats.usedMemory.map {
-                "\(gib($0)) / \(gib(stats.totalMemory)) GB"
-            } ?? "—")
-            .modifier(processDetails(for: .memory))
-            .zIndex(hoveredMetric == .memory ? 1 : 0)
-            Divider()
-            metric("CPU sıcaklığı", icon: "thermometer.medium",
-                   value: stats.temperature.map { "\(Int($0.rounded())) °C" } ?? "—")
-            Divider()
-            metric("Isıl durum", icon: "flame", value: stats.thermalState.title)
-            Divider()
-            metric("Pil", icon: stats.pluggedIn ? "bolt.batteryblock" : batteryIcon,
-                   value: stats.battery.map { percent(Double($0) / 100) } ?? "—")
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                gauge("İşlemci", icon: "cpu", fraction: stats.cpu, value: stats.cpu.map(percent) ?? "—",
+                      detail: "\(ProcessInfo.processInfo.activeProcessorCount) çekirdek", color: load(stats.cpu, .blue))
+                    .modifier(processDetails(for: .cpu))
+                gauge("Bellek", icon: "memorychip", fraction: memory, value: memory.map(percent) ?? "—",
+                      detail: stats.usedMemory.map { "\(gib($0)) / \(gib(stats.totalMemory)) GB" } ?? "—", color: load(memory, .indigo))
+                    .modifier(processDetails(for: .memory))
+            }
+            .zIndex(1)
+            HStack(spacing: 8) {
+                gauge("Sıcaklık", icon: "thermometer.medium", fraction: stats.temperature.map { $0 / 110 },
+                      value: stats.temperature.map { "\(Int($0.rounded()))°" } ?? "—",
+                      detail: "Isıl durum: \(stats.thermalState.title.lowercased(with: Locale(identifier: "tr")))",
+                      color: heat)
+                gauge("Pil", icon: stats.pluggedIn ? "bolt.fill" : batteryIcon, fraction: stats.battery.map { Double($0) / 100 },
+                      value: stats.battery.map { percent(Double($0) / 100) } ?? "—",
+                      detail: stats.battery == nil ? "Pil yok" : stats.pluggedIn ? "Güç bağlı" : "Pilden çalışıyor",
+                      color: (stats.battery ?? 100) <= 20 && !stats.pluggedIn ? .red : .green)
+            }
         }
         .task(id: hoveredMetric) {
             guard let metric = hoveredMetric else { return }
@@ -328,7 +258,7 @@ private struct OverviewView: View {
                 let sample = Task.detached(priority: .utility) { await ProcessUsage.top(metric) }
                 let result = await withTaskCancellationHandler { await sample.value } onCancel: { sample.cancel() }
                 guard !Task.isCancelled else { return }
-                processes = result
+                withAnimation(IslandStyle.select) { processes = result }
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
         }
@@ -351,18 +281,37 @@ private struct OverviewView: View {
         value.formatted(.percent.precision(.fractionLength(0)))
     }
 
-    private func metric(_ title: String, icon: String, value: String) -> some View {
-        HStack {
-            HStack(spacing: 8) {
-                Image(systemName: icon).frame(width: 20).accessibilityHidden(true)
-                Text(title)
-            }
-            .foregroundStyle(.white.opacity(0.62))
-            Spacer()
-            Text(value).fontWeight(.medium).monospacedDigit().contentTransition(.numericText())
+    private var memory: Double? { stats.usedMemory.map { Double($0) / Double(max(1, stats.totalMemory)) } }
+
+    private func load(_ fraction: Double?, _ normal: Color) -> Color { (fraction ?? 0) >= 0.9 ? .red : normal }
+
+    private var heat: Color {
+        switch stats.temperature ?? 0 {
+        case ..<70: .teal
+        case ..<90: .orange
+        default: .red
         }
-        .font(.system(size: 13))
-        .padding(.vertical, 9)
+    }
+
+    private func gauge(_ title: String, icon: String, fraction: Double?, value: String, detail: String, color: Color) -> some View {
+        HStack(spacing: 11) {
+            IslandRing(fraction: fraction ?? 0, color: color)
+                .overlay { Image(systemName: icon).font(.system(size: 13, weight: .semibold)).foregroundStyle(color) }
+                .frame(width: 46, height: 46)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(IslandStyle.secondary)
+                Text(value).font(.system(size: 20, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .contentTransition(.numericText()).animation(.snappy, value: value)
+                Text(detail).font(.system(size: 10, weight: .medium)).foregroundStyle(IslandStyle.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, maxHeight: 84, alignment: .leading)
+        .background(IslandStyle.card, in: RoundedRectangle(cornerRadius: IslandStyle.cardRadius, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -380,7 +329,7 @@ private struct ProcessDetailsModifier: ViewModifier {
                     hoveredMetric = inside ? metric : nil
                 }
             }
-            .overlay(alignment: .topTrailing) {
+            .overlay(alignment: .top) {
                 if hoveredMetric == metric, let processes {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(metric.rawValue).fontWeight(.semibold)
@@ -394,10 +343,12 @@ private struct ProcessDetailsModifier: ViewModifier {
                         }
                     }
                     .font(.system(size: 11))
-                    .padding(8)
-                    .frame(width: 236)
-                    .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 10))
-                    .offset(y: metric == .memory ? 24 : 35)
+                    .padding(10)
+                    .frame(maxWidth: .infinity)
+                    .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: IslandStyle.cardRadius, style: .continuous))
+                    .shadow(color: .black.opacity(0.5), radius: 10, y: 4)
+                    .offset(y: 90)
+                    .transition(.islandItem)
                     .allowsHitTesting(false)
                 }
             }
@@ -407,7 +358,7 @@ private struct ProcessDetailsModifier: ViewModifier {
 struct IslandMessage: View {
     let text: String
     var body: some View {
-        Text(text).font(.system(size: 12)).foregroundStyle(.white.opacity(0.48))
+        Text(text).font(.system(size: 12)).foregroundStyle(IslandStyle.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
