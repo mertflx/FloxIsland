@@ -1,12 +1,12 @@
-# Kaynaklar ve lisanslar
+# Credits and licenses
 
-Flox Island, GPL-3.0 lisansı altında sunulur. Tam lisans metni LICENSE dosyasındadır.
+Flox Island is released under the GPL-3.0 license. The full license text is in the LICENSE file.
 
-- `NotchShape.swift` ve `DynamicIslandShape.swift`, Jackson Storm ve DynamicNotch katkıcılarının GPL-3.0 lisanslı DynamicNotch projesinden alınmıştır. Kaynak revizyonu [731df69](https://github.com/jackson-storm/DynamicNotch/commit/731df69).
-- [Atoll](https://github.com/Ebullioscopic/Atoll) ve [The Boring Notch](https://github.com/TheBoredTeam/boring.notch), müzik ve şarkı sözü akışları için incelendi.
-- [Yams](https://github.com/jpsim/Yams), LRCLIB’in kelime zamanlamalı Lyricsfile YAML biçimini okur. Yams’ın MIT lisansı uygulama paketine eklenir.
-- [BetterDisplay](https://betterdisplay.pro/) ekran menüsü özellikleri için referans alındı.
-- `Vendor/MediaRemoteAdapter` içindeki yardımcı framework ve Perl sarmalayıcısı, DynamicNotch’un aynı revizyonundan alınan Jonas van den Berg ve katkıcılarına ait BSD-3-Clause lisanslı MediaRemoteAdapter bileşenidir. Lisans uygulama paketine eklenir.
-- Apple Silicon DDC/CI desteği için pakette waydabber’ın MIT lisanslı [m1ddc](https://github.com/waydabber/m1ddc) kaynağından derlenen bir yardımcı yer alır. Kaynak revizyonu: `9d75fb6c407ac60dc77a9e32c43d60fd0e6d1612`. Flox Island, eksik IOKit ekran özelliklerinde listelemeyi korumak için kayıtları sıfır başlatır.
-- Geçici EDID desteğinde kullanılan IOAVService çağrıları ve ekran bağlantısı eşlemesi için Austin Arlint’in MIT lisanslı [vedid](https://github.com/aarlint/vedid) projesi referans alındı.
-- HDR CoreDisplay arayüzü için [EZDisplay](https://github.com/davidnoyes/EZDisplay), EDR penceresi için [overnits](https://github.com/kanapitsas/overnits) kaynaklarına bakıldı.
+- `NotchShape.swift` and `DynamicIslandShape.swift` come from the GPL-3.0 licensed DynamicNotch project by Jackson Storm and the DynamicNotch contributors. Source revision: [731df69](https://github.com/jackson-storm/DynamicNotch/commit/731df69).
+- [Atoll](https://github.com/Ebullioscopic/Atoll) and [The Boring Notch](https://github.com/TheBoredTeam/boring.notch) were studied for the music and lyrics flows.
+- [Yams](https://github.com/jpsim/Yams) reads LRCLIB's word-timed Lyricsfile YAML format. Its MIT license is included in the app bundle.
+- [BetterDisplay](https://betterdisplay.pro/) was used as a reference for the display menu features.
+- The helper framework and Perl wrapper in `Vendor/MediaRemoteAdapter` are the BSD-3-Clause licensed MediaRemoteAdapter component by Jonas van den Berg and contributors, taken from the same DynamicNotch revision. Its license is included in the app bundle.
+- For Apple Silicon DDC/CI support, the bundle contains a helper built from the source of waydabber's MIT licensed [m1ddc](https://github.com/waydabber/m1ddc). Source revision: `9d75fb6c407ac60dc77a9e32c43d60fd0e6d1612`. Flox Island zero-initializes the records so that listing keeps working when IOKit display properties are missing.
+- Austin Arlint's MIT licensed [vedid](https://github.com/aarlint/vedid) project was used as a reference for the IOAVService calls and display connection matching in temporary EDID support.
+- [EZDisplay](https://github.com/davidnoyes/EZDisplay) was consulted for the HDR CoreDisplay interface, and [overnits](https://github.com/kanapitsas/overnits) for the EDR window.
